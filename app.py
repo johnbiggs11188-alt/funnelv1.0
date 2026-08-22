@@ -7,10 +7,28 @@ st.set_page_config(layout="wide", page_title="Weighted Stock Screener")
 st.title("⚖️ Weighted Conviction Screener")
 st.markdown("Adjust the importance of each metric to generate a custom 0-100 score.")
 
-# 1. DEFINE WATCHLIST (Replace with your 25 tickers)
-WATCHLIST = ["AAPL", "MSFT", "GOOGL", "AMZN", "META", "TSLA", "NVDA", "JPM", "JNJ", "V"]
+# --- 1. SIDEBAR: TICKER INPUT ---
+st.sidebar.header("1. Your Watchlist")
+ticker_input = st.sidebar.text_area(
+    "Enter tickers separated by commas:",
+    value="AAPL, MSFT, GOOGL, AMZN, META, TSLA, NVDA, JPM, JNJ, V",
+    height=100,
+    help="Type or paste your stock tickers here. Example: AAPL, TSLA, PLTR"
+)
 
-# 2. FETCH DATA (Cached to run only once per session)
+# Parse the text input into a clean Python list
+WATCHLIST = [ticker.strip().upper() for ticker in ticker_input.split(",") if ticker.strip()]
+
+# --- 2. SIDEBAR: METRIC WEIGHTS ---
+st.sidebar.markdown("---")
+st.sidebar.header("2. Metric Weights")
+w_peg = st.sidebar.slider("PEG Ratio Weight", 0, 10, 8)
+w_roe = st.sidebar.slider("ROE Weight", 0, 10, 6)
+w_margin = st.sidebar.slider("Operating Margin Weight", 0, 10, 5)
+w_current = st.sidebar.slider("Current Ratio Weight", 0, 10, 4)
+w_debt = st.sidebar.slider("Debt/Equity Weight", 0, 10, 7)
+
+# --- 3. FETCH DATA ---
 @st.cache_data
 def get_raw_data(tickers):
     data = []
@@ -27,35 +45,18 @@ def get_raw_data(tickers):
                 "Debt/Equity": info.get("debtToEquity")
             })
         except Exception:
-            pass # Skip tickers that fail to load
+            pass 
     return pd.DataFrame(data)
 
-with st.spinner("Fetching live data from Yahoo Finance..."):
-    df_raw = get_raw_data(WATCHLIST)
-
-# 3. SIDEBAR SLIDERS (Dynamic weights)
-st.sidebar.header("Metric Weights")
-st.sidebar.markdown("Set importance from 0 (Ignore) to 10 (Crucial)")
-
-w_peg = st.sidebar.slider("PEG Ratio Weight", 0, 10, 8)
-w_roe = st.sidebar.slider("ROE Weight", 0, 10, 6)
-w_margin = st.sidebar.slider("Operating Margin Weight", 0, 10, 5)
-w_current = st.sidebar.slider("Current Ratio Weight", 0, 10, 4)
-w_debt = st.sidebar.slider("Debt/Equity Weight", 0, 10, 7)
-
-# 4. SCORING LOGIC (Recalculates when sliders move)
+# --- 4. SCORING LOGIC ---
 def calculate_scores(df):
     scored_data = []
-    
-    # Max possible base score (3 points max per category * its weight)
     max_possible_score = (3 * w_peg) + (3 * w_roe) + (3 * w_margin) + (3 * w_current) + (3 * w_debt)
-    if max_possible_score == 0:
-        max_possible_score = 1 # Prevent division by zero
+    if max_possible_score == 0: max_possible_score = 1 
         
     for _, row in df.iterrows():
         base_points = {"peg": 0, "roe": 0, "margin": 0, "current": 0, "debt": 0}
         
-        # Base scoring
         if pd.notna(row["PEG Ratio"]):
             if row["PEG Ratio"] <= 1.2: base_points["peg"] = 3
             elif row["PEG Ratio"] <= 1.8: base_points["peg"] = 2
@@ -81,7 +82,6 @@ def calculate_scores(df):
             elif row["Debt/Equity"] <= 100: base_points["debt"] = 2
             elif row["Debt/Equity"] <= 150: base_points["debt"] = 1
 
-        # Apply weights
         weighted_total = (
             (base_points["peg"] * w_peg) + 
             (base_points["roe"] * w_roe) + 
@@ -90,7 +90,6 @@ def calculate_scores(df):
             (base_points["debt"] * w_debt)
         )
         
-        # Normalize to 0-100
         final_100_score = (weighted_total / max_possible_score) * 100
         
         scored_data.append({
@@ -105,30 +104,38 @@ def calculate_scores(df):
         
     return pd.DataFrame(scored_data)
 
-# 5. RENDER RESULTS
-df_scored = calculate_scores(df_raw)
-df_scored = df_scored.sort_values(by="Score", ascending=False).reset_index(drop=True)
+# --- 5. RENDER RESULTS ---
+if not WATCHLIST:
+    st.warning("⚠️ Please enter at least one valid ticker in the sidebar to begin.")
+else:
+    with st.spinner("Fetching live data from Yahoo Finance..."):
+        df_raw = get_raw_data(WATCHLIST)
+        
+    if df_raw.empty:
+        st.error("No valid data found for the tickers provided. Please check your spelling.")
+    else:
+        df_scored = calculate_scores(df_raw)
+        df_scored = df_scored.sort_values(by="Score", ascending=False).reset_index(drop=True)
 
-st.subheader(f"Ranked Candidates: {len(df_scored)}")
+        st.subheader(f"Ranked Candidates: {len(df_scored)}")
 
-st.dataframe(
-    df_scored.style.background_gradient(subset=["Score"], cmap="RdYlGn", vmin=0, vmax=100),
-    use_container_width=True
-)
+        st.dataframe(
+            df_scored.style.background_gradient(subset=["Score"], cmap="RdYlGn", vmin=0, vmax=100),
+            use_container_width=True
+        )
 
-# --- 6. EXPORT FUNCTIONALITY ---
-st.markdown("---")
+        # --- 6. EXPORT FUNCTIONALITY ---
+        st.markdown("---")
+        @st.cache_data
+        def convert_df_to_csv(df):
+            return df.to_csv(index=False).encode('utf-8')
 
-@st.cache_data
-def convert_df_to_csv(df):
-    return df.to_csv(index=False).encode('utf-8')
+        csv_data = convert_df_to_csv(df_scored)
 
-csv_data = convert_df_to_csv(df_scored)
-
-st.download_button(
-    label="📥 Download Ranked Candidates as CSV",
-    data=csv_data,
-    file_name="ranked_watchlist.csv",
-    mime="text/csv",
-    help="Export the current table with your custom weighted scores."
-)
+        st.download_button(
+            label="📥 Download Ranked Candidates as CSV",
+            data=csv_data,
+            file_name="ranked_watchlist.csv",
+            mime="text/csv",
+            help="Export the current table with your custom weighted scores."
+        )
