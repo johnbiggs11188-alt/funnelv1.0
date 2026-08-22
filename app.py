@@ -2,13 +2,15 @@ import streamlit as st
 import yfinance as yf
 import pandas as pd
 
+# --- PAGE SETUP ---
 st.set_page_config(layout="wide", page_title="Weighted Stock Screener")
 st.title("⚖️ Weighted Conviction Screener")
 st.markdown("Adjust the importance of each metric to generate a custom 0-100 score.")
 
+# 1. DEFINE WATCHLIST (Replace with your 25 tickers)
 WATCHLIST = ["AAPL", "MSFT", "GOOGL", "AMZN", "META", "TSLA", "NVDA", "JPM", "JNJ", "V"]
 
-# 1. FETCH DATA (Cached so it only runs once)
+# 2. FETCH DATA (Cached to run only once per session)
 @st.cache_data
 def get_raw_data(tickers):
     data = []
@@ -25,13 +27,13 @@ def get_raw_data(tickers):
                 "Debt/Equity": info.get("debtToEquity")
             })
         except Exception:
-            pass
+            pass # Skip tickers that fail to load
     return pd.DataFrame(data)
 
-with st.spinner("Fetching live data..."):
+with st.spinner("Fetching live data from Yahoo Finance..."):
     df_raw = get_raw_data(WATCHLIST)
 
-# 2. SIDEBAR SLIDERS (Determine the multiplier for each category)
+# 3. SIDEBAR SLIDERS (Dynamic weights)
 st.sidebar.header("Metric Weights")
 st.sidebar.markdown("Set importance from 0 (Ignore) to 10 (Crucial)")
 
@@ -41,21 +43,19 @@ w_margin = st.sidebar.slider("Operating Margin Weight", 0, 10, 5)
 w_current = st.sidebar.slider("Current Ratio Weight", 0, 10, 4)
 w_debt = st.sidebar.slider("Debt/Equity Weight", 0, 10, 7)
 
-# 3. SCORING LOGIC (Runs instantly when sliders move)
+# 4. SCORING LOGIC (Recalculates when sliders move)
 def calculate_scores(df):
     scored_data = []
     
-    # Calculate the maximum possible base score (3 points max per category * its weight)
+    # Max possible base score (3 points max per category * its weight)
     max_possible_score = (3 * w_peg) + (3 * w_roe) + (3 * w_margin) + (3 * w_current) + (3 * w_debt)
-    
-    # Prevent division by zero if all sliders are set to 0
     if max_possible_score == 0:
-        max_possible_score = 1
+        max_possible_score = 1 # Prevent division by zero
         
     for _, row in df.iterrows():
         base_points = {"peg": 0, "roe": 0, "margin": 0, "current": 0, "debt": 0}
         
-        # Base scoring (0 to 3 points per metric)
+        # Base scoring
         if pd.notna(row["PEG Ratio"]):
             if row["PEG Ratio"] <= 1.2: base_points["peg"] = 3
             elif row["PEG Ratio"] <= 1.8: base_points["peg"] = 2
@@ -90,7 +90,7 @@ def calculate_scores(df):
             (base_points["debt"] * w_debt)
         )
         
-        # Normalize to a 0-100 scale
+        # Normalize to 0-100
         final_100_score = (weighted_total / max_possible_score) * 100
         
         scored_data.append({
@@ -105,11 +105,30 @@ def calculate_scores(df):
         
     return pd.DataFrame(scored_data)
 
-# 4. RENDER RESULTS
+# 5. RENDER RESULTS
 df_scored = calculate_scores(df_raw)
 df_scored = df_scored.sort_values(by="Score", ascending=False).reset_index(drop=True)
+
+st.subheader(f"Ranked Candidates: {len(df_scored)}")
 
 st.dataframe(
     df_scored.style.background_gradient(subset=["Score"], cmap="RdYlGn", vmin=0, vmax=100),
     use_container_width=True
+)
+
+# --- 6. EXPORT FUNCTIONALITY ---
+st.markdown("---")
+
+@st.cache_data
+def convert_df_to_csv(df):
+    return df.to_csv(index=False).encode('utf-8')
+
+csv_data = convert_df_to_csv(df_scored)
+
+st.download_button(
+    label="📥 Download Ranked Candidates as CSV",
+    data=csv_data,
+    file_name="ranked_watchlist.csv",
+    mime="text/csv",
+    help="Export the current table with your custom weighted scores."
 )
