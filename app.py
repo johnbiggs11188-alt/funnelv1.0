@@ -23,7 +23,7 @@ WATCHLIST = [ticker.strip().upper() for ticker in ticker_input.split(",") if tic
 st.sidebar.markdown("---")
 st.sidebar.header("2. Metric Weights")
 w_peg = st.sidebar.slider("PEG Ratio Weight", 0, 10, 8)
-w_roe = st.sidebar.slider("ROE Weight", 0, 10, 6)
+w_roic = st.sidebar.slider("ROIC Weight", 0, 10, 6)
 w_margin = st.sidebar.slider("Operating Margin Weight", 0, 10, 5)
 w_current = st.sidebar.slider("Current Ratio Weight", 0, 10, 4)
 w_debt = st.sidebar.slider("Debt/Equity Weight", 0, 10, 7)
@@ -36,10 +36,30 @@ def get_raw_data(tickers):
         try:
             stock = yf.Ticker(ticker)
             info = stock.info
+            
+            # Dynamically calculate estimated ROIC
+            roic = None
+            try:
+                op_margin = info.get("operatingMargins")
+                rev = info.get("totalRevenue")
+                bv = info.get("bookValue")
+                shares = info.get("sharesOutstanding")
+                debt = info.get("totalDebt")
+                cash = info.get("totalCash")
+                
+                # Check that no required metric is missing
+                if None not in (op_margin, rev, bv, shares, debt, cash):
+                    nopat = (op_margin * rev) * 0.79 # Assumes standard 21% corporate tax rate
+                    invested_capital = (bv * shares) + debt - cash
+                    if invested_capital > 0:
+                        roic = nopat / invested_capital
+            except Exception:
+                pass
+
             data.append({
                 "Ticker": ticker,
                 "PEG Ratio": info.get("pegRatio"),
-                "ROE": info.get("returnOnEquity"),
+                "ROIC": roic,
                 "Margin": info.get("operatingMargins"),
                 "Current Ratio": info.get("currentRatio"),
                 "Debt/Equity": info.get("debtToEquity")
@@ -51,21 +71,21 @@ def get_raw_data(tickers):
 # --- 4. SCORING LOGIC ---
 def calculate_scores(df):
     scored_data = []
-    max_possible_score = (3 * w_peg) + (3 * w_roe) + (3 * w_margin) + (3 * w_current) + (3 * w_debt)
+    max_possible_score = (3 * w_peg) + (3 * w_roic) + (3 * w_margin) + (3 * w_current) + (3 * w_debt)
     if max_possible_score == 0: max_possible_score = 1 
         
     for _, row in df.iterrows():
-        base_points = {"peg": 0, "roe": 0, "margin": 0, "current": 0, "debt": 0}
+        base_points = {"peg": 0, "roic": 0, "margin": 0, "current": 0, "debt": 0}
         
         if pd.notna(row["PEG Ratio"]):
             if row["PEG Ratio"] <= 1.2: base_points["peg"] = 3
             elif row["PEG Ratio"] <= 1.8: base_points["peg"] = 2
             elif row["PEG Ratio"] <= 2.5: base_points["peg"] = 1
                 
-        if pd.notna(row["ROE"]):
-            if row["ROE"] >= 0.20: base_points["roe"] = 3
-            elif row["ROE"] >= 0.15: base_points["roe"] = 2
-            elif row["ROE"] >= 0.10: base_points["roe"] = 1
+        if pd.notna(row["ROIC"]):
+            if row["ROIC"] >= 0.15: base_points["roic"] = 3
+            elif row["ROIC"] >= 0.10: base_points["roic"] = 2
+            elif row["ROIC"] >= 0.05: base_points["roic"] = 1
                 
         if pd.notna(row["Margin"]):
             if row["Margin"] >= 0.20: base_points["margin"] = 3
@@ -84,7 +104,7 @@ def calculate_scores(df):
 
         weighted_total = (
             (base_points["peg"] * w_peg) + 
-            (base_points["roe"] * w_roe) + 
+            (base_points["roic"] * w_roic) + 
             (base_points["margin"] * w_margin) + 
             (base_points["current"] * w_current) + 
             (base_points["debt"] * w_debt)
@@ -96,7 +116,7 @@ def calculate_scores(df):
             "Ticker": row["Ticker"],
             "Score": round(final_100_score),
             "PEG Ratio": round(row["PEG Ratio"], 2) if pd.notna(row["PEG Ratio"]) else None,
-            "ROE (%)": round(row["ROE"] * 100, 2) if pd.notna(row["ROE"]) else None,
+            "ROIC (%)": round(row["ROIC"] * 100, 2) if pd.notna(row["ROIC"]) else None,
             "Op Margin (%)": round(row["Margin"] * 100, 2) if pd.notna(row["Margin"]) else None,
             "Current Ratio": round(row["Current Ratio"], 2) if pd.notna(row["Current Ratio"]) else None,
             "Debt/Equity": round(row["Debt/Equity"], 2) if pd.notna(row["Debt/Equity"]) else None,
